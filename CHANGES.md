@@ -1,5 +1,12 @@
 # Changes
 
+## 15.1.1
+
+- 🐛 [`24cda8d`](https://github.com/mantoni/eslint_d.js/commit/24cda8d3166c43801add1e6f101b9e5a6b282364)
+  Reuse the daemon across pnpm script commands
+
+_Released by [Maximilian Antoni](https://github.com/mantoni) on 2026-11-17._
+
 ## 15.1.0
 
 - 🐛 [`b6fd163`](https://github.com/mantoni/eslint_d.js/commit/b6fd1636cc569da183a517733ea259ad0010a859)
