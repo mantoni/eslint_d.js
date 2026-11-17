@@ -175,7 +175,8 @@ the explicit `--config` / `-c` path, and the inherited environment, so projects 
 configurations sharing an eslint installation use separate daemons. This isolates
 process-wide parser and plugin state between them. Environment values are hashed
 and are not stored in the address file. `DEBUG` is excluded because it is forwarded
-for each request. If the file is removed, the server exits. The `start`,
+for each request. The hash also excludes `npm_lifecycle_script` so pnpm scripts
+can reuse the daemon across commands. If the file is removed, the server exits. The `start`,
 `stop`, `restart` and `status` commands apply to the daemon for the current working
 directory, configuration and environment. Use the same environment and explicit
 `--config` / `-c` option for these commands as for linting, for example
