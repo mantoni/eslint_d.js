@@ -1,6 +1,6 @@
 {
   "name": "eslint_d",
-  "version": "15.1.1",
+  "version": "15.1.2",
   "description": "Speed up eslint to accelerate your development workflow",
   "type": "module",
   "bin": {

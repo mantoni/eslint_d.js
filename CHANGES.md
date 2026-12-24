@@ -1,5 +1,12 @@
 # Changes
 
+## 15.1.2
+
+- 🐛 [`ebfb0be`](https://github.com/mantoni/eslint_d.js/commit/ebfb0beed9d36e37a91225656a71820b8ba881c1)
+  Reuse the daemon unless variables it depends on change (Claude)
+
+_Released by [Maximilian Antoni](https://github.com/mantoni) on 2026-12-24._
+
 ## 15.1.1
 
 - 🐛 [`24cda8d`](https://github.com/mantoni/eslint_d.js/commit/24cda8d3166c43801add1e6f101b9e5a6b282364)
