@@ -4,7 +4,6 @@ import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { assert, refute } from '@sinonjs/referee-sinon';
 import { configFile } from '../lib/config.js';
-import { environmentHash } from '../lib/hash.js';
 
 const SUPPORTED_ESLINT_VERSIONS = [
   'v4.0.x',
@@ -70,15 +69,47 @@ describe('integration tests', () => {
   }
 
   /**
-   * @param {string} config
+   * Waits for the process to exit. It exits after removing the config file, and
+   * its pid remains visible until the operating system has cleaned it up.
+   *
+   * @param {number} pid
+   * @returns {Promise<boolean>}
+   */
+  async function hasExited(pid) {
+    for (let i = 0; i < 40; i++) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return false;
+  }
+
+  /**
+   * @param {string} cwd
+   * @returns {Promise<string[]>}
+   */
+  async function configFiles(cwd) {
+    const base = `${cwd}/node_modules/eslint`;
+    const prefix = path.basename(
+      configFile({ base, cwd, eslint_config: '', daemon_id: '' })
+    );
+    const files = await fs.readdir(base);
+    return files
+      .filter((file) => file.startsWith(prefix))
+      .map((file) => path.join(base, file));
+  }
+
+  /**
+   * @param {string} cwd
    * @returns {() => Promise<void>}
    */
-  function unlinkHook(config) {
+  function unlinkHook(cwd) {
     return async () => {
-      try {
-        await fs.unlink(config);
-      } catch {
-        // ignore
+      for (const file of await configFiles(cwd)) {
+        await fs.rm(file, { force: true });
       }
     };
   }
@@ -113,15 +144,9 @@ describe('integration tests', () => {
       const { version: eslint_version } = require(
         require.resolve('eslint/package.json', { paths: [cwd] })
       );
-      const config = configFile({
-        base: `${cwd}/node_modules/eslint`,
-        cwd,
-        eslint_config: '',
-        environment: environmentHash()
-      });
       let pid;
 
-      after(unlinkHook(config));
+      after(unlinkHook(cwd));
 
       if (fixture === NO_CHALK_FIXTURE) {
         before(hideRootChalk);
@@ -140,7 +165,7 @@ describe('integration tests', () => {
       });
 
       it('status not running', async () => {
-        await assert.rejects(fs.stat(config));
+        assert.equals(await configFiles(cwd), []);
 
         const { error, stdout, stderr } = await run(['status'], { cwd });
 
@@ -158,10 +183,11 @@ describe('integration tests', () => {
         assert.equals(stdout, '');
         assert.equals(stderr, '');
         assert.isNull(error);
-        await assert.resolves(fs.stat(config));
+        assert.equals((await configFiles(cwd)).length, 1);
       });
 
       it('status running', async () => {
+        const [config] = await configFiles(cwd);
         const raw = await fs.readFile(config, 'utf8');
         [, , pid] = raw.split(' ');
 
@@ -214,9 +240,8 @@ describe('integration tests', () => {
         assert.equals(stdout, '');
         assert.equals(stderr, '');
         assert.isNull(error, stdout);
-        await assert.rejects(fs.stat(config));
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        assert.exception(() => process.kill(Number(pid), 0));
+        assert.equals(await configFiles(cwd), []);
+        assert.isTrue(await hasExited(Number(pid)));
       });
     });
   });
@@ -377,9 +402,7 @@ describe('integration tests', () => {
     const args = ['--stdin', '--stdin-filename', 'example.js'];
 
     afterEach(async () => {
-      for (const env of [development, production, custom]) {
-        await run(['stop'], { cwd, env });
-      }
+      await run(['stop'], { cwd, env: development });
     });
 
     it('uses the current NODE_ENV when evaluating configuration', async () => {
@@ -436,19 +459,57 @@ describe('integration tests', () => {
       assert.equals(prod.stderr, '');
     });
 
-    it('stops one environment without affecting another', async () => {
+    /**
+     * Linting makes a daemon depend on the variables used by the config.
+     *
+     * @returns {Promise<string[]>}
+     */
+    async function lintInEachEnvironment() {
       for (const env of [development, production]) {
-        const { error, stdout, stderr } = await run(['start'], { cwd, env });
-        assert.isNull(error, stdout + stderr);
+        const { stderr } = await run(args, { cwd, env, stdin: ';' });
+        assert.equals(stderr, '');
       }
-      const initial = await run(['status'], { cwd, env: production });
-      assert.match(initial.stdout, 'eslint_d: Running (');
+      const [dev, prod] = await statuses();
+      assert.match(dev, 'eslint_d: Running (');
+      assert.match(prod, 'eslint_d: Running (');
+      refute.equals(dev, prod);
+      return [dev, prod];
+    }
 
-      await run(['stop'], { cwd, env: development });
-      const stopped = await run(['status'], { cwd, env: development });
-      assert.match(stopped.stdout, 'eslint_d: Not running');
-      const unchanged = await run(['status'], { cwd, env: production });
-      assert.equals(unchanged.stdout, initial.stdout);
+    /**
+     * @returns {Promise<string[]>}
+     */
+    async function statuses() {
+      const results = await Promise.all(
+        [development, production].map((env) => run(['status'], { cwd, env }))
+      );
+      return results.map(({ stdout }) => stdout);
+    }
+
+    it('stops the daemons of all environments', async () => {
+      await lintInEachEnvironment();
+
+      const stop = await run(['stop'], { cwd, env: development });
+
+      assert.isNull(stop.error, stop.stdout + stop.stderr);
+      assert.equals(stop.stdout, '');
+      assert.equals(stop.stderr, '');
+      for (const stdout of await statuses()) {
+        assert.match(stdout, 'eslint_d: Not running');
+      }
+    });
+
+    it('restarts with a single daemon for all environments', async () => {
+      const initial = await lintInEachEnvironment();
+
+      const restart = await run(['restart'], { cwd, env: development });
+
+      assert.isNull(restart.error, restart.stdout + restart.stderr);
+      const [dev, prod] = await statuses();
+      assert.match(dev, 'eslint_d: Running (');
+      // Not used for linting yet, so it can be used in both environments
+      assert.equals(prod, dev);
+      assert.isFalse(initial.includes(dev));
     });
 
     it('reuses the same daemon when only DEBUG changes', async () => {
@@ -462,6 +523,35 @@ describe('integration tests', () => {
       assert.isNull(debug.error, debug.stdout + debug.stderr);
       assert.equals(debug.stdout, initial.stdout);
     });
+
+    it('reuses the same daemon when unused variables change', async () => {
+      const stdin = "alert('hello');";
+      await run(args, { cwd, env: production, stdin });
+      const initial = await run(['status'], { cwd, env: production });
+      assert.match(initial.stdout, 'eslint_d: Running (');
+
+      const env = { ...production, ATUIN_HISTORY_ID: 'next', UNUSED: 'value' };
+      const { stdout } = await run(args, { cwd, env, stdin });
+      assert.match(stdout, 'no-alert');
+      const next = await run(['status'], { cwd, env });
+      assert.equals(next.stdout, initial.stdout);
+    });
+
+    it('uses the environment of the request if the daemon was started in another', async () => {
+      await run(['start'], { cwd, env: development });
+      const initial = await run(['status'], { cwd, env: production });
+      assert.match(initial.stdout, 'eslint_d: Running (');
+
+      const stdin = "alert('hello');";
+      const prod = await run(args, { cwd, env: production, stdin });
+      assert.match(prod.stdout, 'no-alert');
+      const reused = await run(['status'], { cwd, env: production });
+      assert.equals(reused.stdout, initial.stdout);
+
+      const dev = await run(args, { cwd, env: development, stdin });
+      assert.isNull(dev.error, dev.stdout + dev.stderr);
+      assert.equals(dev.stdout, '');
+    });
   });
 
   context('--fix-to-stdout', () => {
@@ -470,14 +560,8 @@ describe('integration tests', () => {
     ).forEach((fixture) => {
       context(fixture, () => {
         const cwd = path.resolve(`test/fixture/${fixture}`);
-        const config = configFile({
-          base: `${cwd}/node_modules/eslint`,
-          cwd,
-          eslint_config: '',
-          environment: environmentHash()
-        });
 
-        after(unlinkHook(config));
+        after(unlinkHook(cwd));
 
         if (fixture === NO_CHALK_FIXTURE) {
           before(hideRootChalk);
