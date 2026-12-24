@@ -170,17 +170,27 @@ status`.
 
 A `.eslint_d-<hash>` file is stored in the resolved eslint installation directory
 which stores a security token, the server port and process id, and the hash of
-the monitored files. The filename includes a hash of the working directory,
-the explicit `--config` / `-c` path, and the inherited environment, so projects and
-configurations sharing an eslint installation use separate daemons. This isolates
-process-wide parser and plugin state between them. Environment values are hashed
-and are not stored in the address file. `DEBUG` is excluded because it is forwarded
-for each request. The hash also excludes `npm_lifecycle_script` so pnpm scripts
-can reuse the daemon across commands. If the file is removed, the server exits. The `start`,
-`stop`, `restart` and `status` commands apply to the daemon for the current working
-directory, configuration and environment. Use the same environment and explicit
-`--config` / `-c` option for these commands as for linting, for example
-`NODE_ENV=production eslint_d stop`.
+the monitored files. The filename includes a hash of the working directory and
+the explicit `--config` / `-c` path, so projects and configurations sharing an
+eslint installation use separate daemons. This isolates process-wide parser and
+plugin state between them. If the file is removed, the server exits.
+
+ESLint configurations, parsers and plugins can depend on environment variables
+like `NODE_ENV` and may cache the result. The server records which environment
+variables are read while linting, and stores their names with hashes of their
+values in the `.eslint_d` file. A daemon is reused if all of these variables
+still have the same value, otherwise a separate daemon is started. Variables that
+are never read don't matter. Copying the whole environment, for example with
+`{ ...process.env }`, is not considered because plugins do this to start workers.
+If your configuration reads a variable from such a copy, run `eslint_d restart`
+after changing it. `DEBUG` is not considered either, because it is forwarded for
+each request.
+
+The `start`, `stop`, `restart` and `status` commands apply to the current working
+directory and configuration. Use the same explicit `--config` / `-c` option for
+these commands as for linting. `stop` stops all of these daemons, regardless of
+the environment, and `restart` does the same before starting a new one. `start`
+and `status` look for a daemon that can be used in the current environment.
 
 The server automatically stops after 15 minutes of inactivity. You can change
 this with the `ESLINT_D_IDLE` environment variable. Alternatively, you can bind

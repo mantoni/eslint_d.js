@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import debug from 'debug';
-import { loadConfig, removeConfig } from '../lib/config.js';
+import { findDaemons, isUsable, removeConfig } from '../lib/config.js';
 import { createResolver } from '../lib/resolver.js';
 import { forwardToDaemon, isAlive } from '../lib/forwarder.js';
 import { launchDaemon, stopDaemon } from '../lib/launcher.js';
@@ -32,52 +32,60 @@ const command = process.argv[2];
     return;
   }
 
-  // eslint-disable-next-line prefer-const
-  let [config, hash] = await Promise.all([
-    loadConfig(resolver),
+  const [all_daemons, hash] = await Promise.all([
+    findDaemons(resolver),
     filesHash(resolver.base)
   ]);
+  const daemons = all_daemons.filter(({ config }) => isUsable(config));
   switch (command) {
     case 'start':
-      if (await isAlive(config)) {
-        console.log('eslint_d: Already running');
-        return;
-      }
-
-      if (config) {
-        await removeConfig(resolver);
+      for (const daemon of daemons) {
+        if (await isAlive(daemon.config)) {
+          console.log('eslint_d: Already running');
+          return;
+        }
+        await removeConfig(daemon.resolver);
       }
 
       await launchDaemon(resolver, hash, is_debug_mode);
 
       return;
     case 'stop':
-      if (config) {
-        await stopDaemon(resolver, config);
-      } else {
+      if (!all_daemons.length) {
         console.log('eslint_d: Already stopped');
       }
+      await stopDaemons(all_daemons);
       return;
     case 'restart':
-      if (config) {
-        await stopDaemon(resolver, config);
-      }
+      await stopDaemons(all_daemons);
       await launchDaemon(resolver, hash, is_debug_mode);
       return;
     case 'status':
-      (await import('../lib/status.js')).status(resolver, config);
+      (await import('../lib/status.js')).status(
+        resolver,
+        daemons[0]?.config ?? null
+      );
       return;
-    default:
-      if (config && config.hash !== hash) {
-        await stopDaemon(resolver, config);
-        config = null;
+    default: {
+      await stopDaemons(daemons.filter(({ config }) => config.hash !== hash));
+      const daemon = daemons.find(({ config }) => config.hash === hash);
+      if (daemon) {
+        await forwardToDaemon(daemon.resolver, daemon.config);
+        return;
       }
-      if (!config) {
-        config = await launchDaemon(resolver, hash, false);
-        if (!config) {
-          return;
-        }
+      const config = await launchDaemon(resolver, hash, false);
+      if (config) {
+        await forwardToDaemon(resolver, config);
       }
-      await forwardToDaemon(resolver, config);
+    }
   }
 })();
+
+/**
+ * @param {Awaited<ReturnType<findDaemons>>} daemons
+ */
+async function stopDaemons(daemons) {
+  await Promise.all(
+    daemons.map(({ resolver, config }) => stopDaemon(resolver, config))
+  );
+}
